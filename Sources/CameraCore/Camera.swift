@@ -9,6 +9,8 @@ import Observation
 public final class Camera {
   public private(set) var data: JSON = [:]
   public private(set) var timecode: String?
+  public private(set) var displayClock = TimecodeClock()
+  @ObservationIgnored private var quietCheck: Task<Void, Never>?
   public private(set) var connected = false
   public private(set) var address =
     UserDefaults.standard.string(forKey: "cameraAddress") ?? "10.0.1.153"
@@ -119,6 +121,8 @@ public final class Camera {
     formatPending = false
     connected = false
     data = [:]
+    quietCheck?.cancel()
+    displayClock = TimecodeClock()
     timecode = nil
   }
 
@@ -249,10 +253,27 @@ public final class Camera {
     let value = value is NSNull ? nil : value
     if path == Endpoint.timecode {
       timecode = (value as? JSON)?.text("display")
+      displayClock.receive(
+        timecode, rate: (data[Endpoint.format] as? JSON)?.text("frameRate"),
+        polling: !subscriptions.contains(path))
+      quietCheck?.cancel()
+      if displayClock.running, subscriptions.contains(path), let api {
+        // A stopped transport may simply go silent. Confirm the final frame once.
+        let deadline = displayClock.expires
+        quietCheck = Task {
+          do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+          await refresh([Endpoint.timecode], api)
+        }
+      }
       return false
     }
     let old = data[path]
     if value == nil && old == nil || (old as? NSObject)?.isEqual(value) == true { return false }
+    if path == Endpoint.format {
+      quietCheck?.cancel()
+      displayClock = TimecodeClock()
+      displayClock.receive(timecode, rate: (value as? JSON)?.text("frameRate"))
+    }
     data[path] = value
     return true
   }

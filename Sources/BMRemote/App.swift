@@ -20,6 +20,7 @@ enum Page: String, CaseIterable {
 @MainActor @Observable
 final class Presentation {
   var page = Page.camera
+  var visible = false
   /// Stays open and in place when another window becomes active.
   var pinned = false
   /// An alert or file panel is open, so losing focus shouldn't hide the remote.
@@ -94,6 +95,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       panel.setFrameTopLeftPoint(CGPoint(x: x, y: visible.maxY - 4))
     }
     panel.makeKeyAndOrderFront(nil)
+  }
+
+  func windowDidChangeOcclusionState(_ notification: Notification) {
+    ui.visible = panel.occlusionState.contains(.visible)
   }
 
   func windowDidResignKey(_ notification: Notification) {

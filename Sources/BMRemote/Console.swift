@@ -117,7 +117,7 @@ struct Console: View {
 
   private var transport: some View {
     HStack(spacing: 14) {
-      Timecode(camera: camera)
+      if ui.visible { Timecode(camera: camera) }
       Spacer(minLength: 0)
       if let recording = camera.recording {
         Button {
@@ -143,8 +143,19 @@ private struct Timecode: View {
   private static let labels = ["HOURS", "MINS", "SECS", "FRAMES"]
 
   var body: some View {
-    let fields = (camera.timecode ?? "").split { !$0.isNumber }.map(String.init)
-    HStack(spacing: 3) {
+    let clock = camera.displayClock
+    if clock.running {
+      TimelineView(.animation(minimumInterval: 1.0 / 60)) { _ in
+        readout(clock.display())
+      }
+    } else {
+      readout(camera.timecode)
+    }
+  }
+
+  private func readout(_ text: String?) -> some View {
+    let fields = (text ?? "").split { !$0.isNumber }.map(String.init)
+    return HStack(spacing: 3) {
       ForEach(fields.indices, id: \.self) { index in
         if index > 0 {
           Text("/").font(.title3).foregroundStyle(.tertiary).offset(y: 6)
