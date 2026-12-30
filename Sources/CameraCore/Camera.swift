@@ -8,17 +8,21 @@ import Observation
 @MainActor @Observable
 public final class Camera {
   public private(set) var data: JSON = [:]
-  public private(set) var timecode: String?
+  /// The reported timecode, which keeps running between reports.
   public private(set) var displayClock = TimecodeClock()
-  @ObservationIgnored private var quietCheck: Task<Void, Never>?
   public private(set) var connected = false
   public private(set) var address =
-    UserDefaults.standard.string(forKey: "cameraAddress") ?? "10.0.1.153"
+    UserDefaults.standard.string(forKey: Setting.address) ?? "10.0.1.153"
   /// Addresses of cameras found with Bonjour, by name.
   public private(set) var devices: [String: String] = [:]
   public private(set) var recordingPending = false
   public private(set) var formatPending = false
   public var error: String?
+
+  private enum Setting {
+    static let address = "cameraAddress"
+    static let id = "cameraID"
+  }
 
   @ObservationIgnored private let configuration: () -> URLSessionConfiguration
   @ObservationIgnored private let discovery = Discovery()
@@ -27,6 +31,8 @@ public final class Camera {
   @ObservationIgnored private var monitor: Task<Void, Never>?
   @ObservationIgnored private var stream: Task<Void, Never>?
   @ObservationIgnored private var refreshTask: Task<Void, Never>?
+  /// Reads the timecode once more when its events stop.
+  @ObservationIgnored private var quietCheck: Task<Void, Never>?
   /// Properties the camera currently sends events for. The rest are polled.
   @ObservationIgnored private var subscriptions: Set<String> = []
   /// Bodies waiting for the write in progress on the same path.
@@ -62,8 +68,8 @@ public final class Camera {
       error = "Invalid address"
       return
     }
-    UserDefaults.standard.set(address, forKey: "cameraAddress")
-    UserDefaults.standard.set(ids[address], forKey: "cameraID")
+    UserDefaults.standard.set(address, forKey: Setting.address)
+    UserDefaults.standard.set(ids[address], forKey: Setting.id)
     begin(address)
   }
 
@@ -74,8 +80,8 @@ public final class Camera {
     guard let host, let id else { return }
     ids[host] = id
     if host == address {
-      UserDefaults.standard.set(id, forKey: "cameraID")
-    } else if !connected, UserDefaults.standard.string(forKey: "cameraID") == id {
+      UserDefaults.standard.set(id, forKey: Setting.id)
+    } else if !connected, UserDefaults.standard.string(forKey: Setting.id) == id {
       connect(host)
     }
   }
@@ -113,6 +119,7 @@ public final class Camera {
     api = nil
     stream?.cancel()
     refreshTask?.cancel()
+    quietCheck?.cancel()
     subscriptions = []
     pending = [:]
     writing = []
@@ -121,9 +128,7 @@ public final class Camera {
     formatPending = false
     connected = false
     data = [:]
-    quietCheck?.cancel()
     displayClock = TimecodeClock()
-    timecode = nil
   }
 
   /// Whether the connection is still in use. Check after every suspension.
@@ -252,30 +257,31 @@ public final class Camera {
   private func store(_ value: Any?, at path: String) -> Bool {
     let value = value is NSNull ? nil : value
     if path == Endpoint.timecode {
-      timecode = (value as? JSON)?.text("display")
-      displayClock.receive(
-        timecode, rate: (data[Endpoint.format] as? JSON)?.text("frameRate"),
-        polling: !subscriptions.contains(path))
-      quietCheck?.cancel()
-      if displayClock.running, subscriptions.contains(path), let api {
-        // A stopped transport may simply go silent. Confirm the final frame once.
-        let deadline = displayClock.expires
-        quietCheck = Task {
-          do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
-          await refresh([Endpoint.timecode], api)
-        }
-      }
+      storeTimecode((value as? JSON)?.text("display"))
       return false
     }
     let old = data[path]
     if value == nil && old == nil || (old as? NSObject)?.isEqual(value) == true { return false }
     if path == Endpoint.format {
       quietCheck?.cancel()
-      displayClock = TimecodeClock()
-      displayClock.receive(timecode, rate: (value as? JSON)?.text("frameRate"))
+      displayClock.restart(rate: (value as? JSON)?.text("frameRate"))
     }
     data[path] = value
     return true
+  }
+
+  private func storeTimecode(_ text: String?) {
+    let subscribed = subscriptions.contains(Endpoint.timecode)
+    displayClock.receive(
+      text, rate: obj(Endpoint.format).text("frameRate"), polling: !subscribed)
+    quietCheck?.cancel()
+    guard displayClock.running, subscribed, let api else { return }
+    // A stopped transport may simply go silent. Confirm the final frame once.
+    let deadline = displayClock.expires
+    quietCheck = Task {
+      do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+      await refresh([Endpoint.timecode], api)
+    }
   }
 
   // MARK: Writing

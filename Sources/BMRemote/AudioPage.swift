@@ -46,10 +46,10 @@ private struct ChannelStrip: View {
   let index: Int
   @State private var confirmsPhantomPower = false
 
-  private var path: String { "/audio/channel/\(index)/" }
+  private func path(_ property: String) -> String { Endpoint.audioChannel(index, property) }
 
   private var inputs: [String] {
-    if let list = camera.data[path + "supportedInputs"] as? [JSON] {
+    if let list = camera.data[path("supportedInputs")] as? [JSON] {
       return list.filter { $0.yes("available") }.compactMap { $0.text("input") }
     }
     return camera.data[Endpoint.audioInputs] as? [String] ?? []
@@ -59,17 +59,17 @@ private struct ChannelStrip: View {
     VStack(spacing: 16) {
       Text(String(format: "CH %02d", index + 1)).tracking(2)
         .font(.system(size: 12, weight: .bold))
-      if let input = camera.obj(path + "input").text("input") {
+      if let input = camera.obj(path("input")).text("input") {
         Menu(input) {
           ForEach(inputs, id: \.self) { name in
-            Button(name) { camera.put(path + "input", ["input": name]) }
+            Button(name) { camera.put(path("input"), ["input": name]) }
           }
         }
         .disabled(inputs.isEmpty)
       }
       Rule()
-      if camera.obj(path + "available")["available"] as? Bool != false {
-        let input = AudioInput(camera.obj(path + "input/description").object("description"))
+      if camera.obj(path("available"))["available"] as? Bool != false {
+        let input = AudioInput(camera.obj(path("input/description")).object("description"))
         level(input.range)
         features(input.capabilities)
       }
@@ -84,11 +84,11 @@ private struct ChannelStrip: View {
   }
 
   @ViewBuilder private func level(_ range: ClosedRange<Double>?) -> some View {
-    let level = camera.obj(path + "level")
+    let level = camera.obj(path("level"))
     if let gain = level.num("gain") {
       Text("GAIN · dB").foregroundStyle(.secondary)
       if let range {
-        let value = camera.binding(path + "level", "gain", default: gain)
+        let value = camera.binding(path("level"), "gain", default: gain)
         EditableDisplay(title: "Gain", value: gain, range: range) { value.wrappedValue = $0 }
         Fader(value: value, range: range).frame(width: 102, height: 210)
       } else {
@@ -114,7 +114,7 @@ private struct ChannelStrip: View {
   @ViewBuilder private func feature(_ endpoint: String, _ label: String, color: Color = .orange)
     -> some View
   {
-    if let on = camera.obj(path + endpoint)["enabled"] as? Bool {
+    if let on = camera.obj(path(endpoint))["enabled"] as? Bool {
       Key(title: label, lit: on, color: color, width: 44) {
         // Phantom power can damage some microphones.
         if endpoint == "phantomPower" && !on {
@@ -127,6 +127,6 @@ private struct ChannelStrip: View {
   }
 
   private func enable(_ endpoint: String, _ enabled: Bool) {
-    camera.put(path + endpoint, ["enabled": enabled])
+    camera.put(path(endpoint), ["enabled": enabled])
   }
 }

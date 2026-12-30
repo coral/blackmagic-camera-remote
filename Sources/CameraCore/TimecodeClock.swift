@@ -18,6 +18,8 @@ public struct TimecodeClock {
 
     var tenMinutes: Int { nominal * 600 - drop * 9 }
     var day: Int { tenMinutes * 144 }
+    /// How many frames a report may be off before it counts as a jump.
+    var tolerance: Double { max(3, fps * 0.1) }
 
     func frames(_ text: String) -> Int? {
       let parts = text.split { $0 == ":" || $0 == ";" }.compactMap { Int($0) }
@@ -52,8 +54,7 @@ public struct TimecodeClock {
   public var expires: ContinuousClock.Instant { anchor.advanced(by: .seconds(horizon)) }
 
   private func elapsed(_ now: ContinuousClock.Instant) -> Double {
-    let delta = anchor.duration(to: now).components
-    return max(0, Double(delta.seconds) + Double(delta.attoseconds) / 1e18)
+    max(0, anchor.duration(to: now) / .seconds(1))
   }
 
   mutating func receive(
@@ -72,15 +73,13 @@ public struct TimecodeClock {
     let predicted = phase + speed * age
     let delta = (frame - sample + next.day) % next.day
     let error = (Double(frame) - predicted).remainder(dividingBy: Double(next.day))
-    if rate == next && age <= horizon && delta > 0 && abs(error) <= max(3, next.fps * 0.1)
-      && running
-    {
+    if rate == next, running, age <= horizon, delta > 0, abs(error) <= next.tolerance {
       phase = predicted.truncatingRemainder(dividingBy: Double(next.day))
       speed = next.fps + min(2, max(-2, error * 2))
     } else {
       // Wait for motion on startup and after a seek. A repeated sample means pause.
       let advancing =
-        rate == next && delta > 0 && abs(Double(delta) - next.fps * age) <= max(3, next.fps * 0.1)
+        rate == next && delta > 0 && abs(Double(delta) - next.fps * age) <= next.tolerance
       phase = Double(frame)
       speed = advancing ? next.fps : 0
     }
@@ -90,6 +89,14 @@ public struct TimecodeClock {
     horizon = polling ? 4 : 0.5
   }
 
+  /// Starts over at another rate, showing the last report until a new one arrives.
+  mutating func restart(rate: String?) {
+    let text = raw
+    self = Self()
+    receive(text, rate: rate)
+  }
+
+  /// The timecode to show at a time, or the last report if it isn't running.
   public func display(at now: ContinuousClock.Instant = .now) -> String? {
     guard let rate, running else { return raw }
     return rate.label(Int(phase + min(horizon, elapsed(now)) * speed))

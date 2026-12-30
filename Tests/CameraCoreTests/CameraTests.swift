@@ -14,7 +14,7 @@ import Testing
   camera.ingest(Endpoint.iso, NSNull())
   #expect(camera.data[Endpoint.iso] == nil)
   camera.ingest(Endpoint.timecode, ["display": "10:00:00:00"])
-  #expect(camera.timecode == "10:00:00:00")
+  #expect(camera.displayClock.display() == "10:00:00:00")
   #expect(camera.data[Endpoint.timecode] == nil)
 }
 

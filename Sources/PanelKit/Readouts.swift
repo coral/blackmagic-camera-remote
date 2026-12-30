@@ -1,21 +1,20 @@
 import SwiftUI
 
-/// Formats a value with up to two decimals, the same in every locale.
-public func number(_ value: Double) -> String {
+/// Formats a value with up to the given number of decimals, the same in every locale.
+public func number(_ value: Double, decimals: Int = 2) -> String {
   value.formatted(
-    .number.grouping(.never).precision(.fractionLength(0...2))
+    .number.grouping(.never).precision(.fractionLength(0...decimals))
       .locale(Locale(identifier: "en_US_POSIX")))
 }
 
+/// Text on a segment display.
 public struct Digits: View {
   private let text: String
   private let height: CGFloat
-  private let color: Color
 
-  public init(_ text: String, height: CGFloat = 22, color: Color = .white) {
+  public init(_ text: String, height: CGFloat) {
     self.text = text
     self.height = height
-    self.color = color
   }
 
   private static let segments: [Character: Int] = [
@@ -45,7 +44,7 @@ public struct Digits: View {
 
   private func draw(_ character: Character, _ context: inout GraphicsContext) {
     func dot(_ x: CGFloat, _ y: CGFloat) {
-      context.fill(Path(ellipseIn: CGRect(x: x, y: y, width: 10, height: 10)), with: .color(color))
+      context.fill(Path(ellipseIn: CGRect(x: x, y: y, width: 10, height: 10)), with: .color(.white))
     }
     switch character {
     case ".", ",": dot(1, 89)
@@ -56,7 +55,7 @@ public struct Digits: View {
       var path = Path()
       path.move(to: CGPoint(x: 28, y: 3))
       path.addLine(to: CGPoint(x: 6, y: 97))
-      context.stroke(path, with: .color(color.opacity(0.5)), lineWidth: 5)
+      context.stroke(path, with: .color(.white.opacity(0.5)), lineWidth: 5)
     default:
       guard let mask = Self.segments[character] else { return }
       context.concatenate(CGAffineTransform(a: 1, b: 0, c: -0.08, d: 1, tx: 8, ty: 0))
@@ -67,10 +66,10 @@ public struct Digits: View {
         if index != 0 && index != 3 && index != 6 {
           transform = transform.rotated(by: .pi / 2)
         }
-        context.fill(Self.bar.applying(transform), with: .color(on ? color : .white.opacity(0.052)))
+        context.fill(Self.bar.applying(transform), with: .color(.white.opacity(on ? 1 : 0.052)))
       }
       if character == "+" {
-        context.fill(Path(CGRect(x: 24, y: 28, width: 9, height: 44)), with: .color(color))
+        context.fill(Path(CGRect(x: 24, y: 28, width: 9, height: 44)), with: .color(.white))
       }
     }
   }
@@ -89,7 +88,7 @@ public struct Digits: View {
     }
     .frame(idealWidth: units * height, maxWidth: units * height)
     .frame(height: height)
-    .shadow(color: color.opacity(0.32), radius: 1.4)
+    .shadow(color: .white.opacity(0.32), radius: 1.4)
     .padding(.horizontal, 5)
     .padding(.vertical, 4)
     .background(

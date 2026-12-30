@@ -15,7 +15,7 @@ private struct Correction {
     _ name: String, _ label: String, _ range: ClosedRange<Double>, neutral: Double,
     key: String = "luma"
   ) {
-    path = "/colorCorrection/" + name
+    path = Endpoint.colorCorrection(name)
     self.key = key
     self.label = label
     self.range = range

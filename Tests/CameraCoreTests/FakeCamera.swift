@@ -8,6 +8,7 @@ final class FakeCamera: @unchecked Sendable {
     var status = 200
     var body = Data()
     var delay: TimeInterval = 0
+    var headers: [String: String] = [:]
 
     static func json(_ text: String) -> Self { .init(body: Data(text.utf8)) }
     static func status(_ code: Int, delay: TimeInterval = 0) -> Self {
@@ -44,13 +45,15 @@ final class FakeCamera: @unchecked Sendable {
     requests.count { $0.method == method && $0.path == path }
   }
 
+  func configuration() -> URLSessionConfiguration {
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [Interceptor.self]
+    return config
+  }
+
   /// A camera connected to this server.
   @MainActor func connect() async throws -> Camera {
-    let camera = Camera {
-      let config = URLSessionConfiguration.ephemeral
-      config.protocolClasses = [Interceptor.self]
-      return config
-    }
+    let camera = Camera { self.configuration() }
     camera.begin(host)
     try await wait { camera.connected }
     return camera
@@ -110,7 +113,7 @@ private final class Interceptor: URLProtocol, @unchecked Sendable {
     client?.urlProtocol(
       self,
       didReceive: HTTPURLResponse(
-        url: url, statusCode: response.status, httpVersion: nil, headerFields: nil)!,
+        url: url, statusCode: response.status, httpVersion: nil, headerFields: response.headers)!,
       cacheStoragePolicy: .notAllowed)
     client?.urlProtocol(self, didLoad: response.body)
     client?.urlProtocolDidFinishLoading(self)

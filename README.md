@@ -23,9 +23,9 @@ Click the video icon in the menu bar. In Setup, select a Bonjour camera or enter
 
 ## Development
 
-- `CameraCore`: the connection to the camera and its state. `Camera` loads every property over REST, follows changes over the websocket, and polls what the camera sends no events for. `Endpoint` lists the paths.
+- `CameraCore`: the connection to the camera and its state. `Camera` loads every property over REST, follows changes over the websocket, and polls what the camera sends no events for. `Endpoint` lists the paths. `ClipWatcher` runs Auto Transfer.
 - `PanelKit`: controls that know nothing about cameras, such as knobs, keys, and readouts.
-- `BMRemote`: the app, with one file per page. A control is shown only if the camera reports its property.
+- `BMRemote`: the app, with one file per page. `Console` is the frame around them. A control is shown only if the camera reports its property.
 
 To save an image of every page, use a debug build. This only reads from the camera:
 
@@ -34,3 +34,13 @@ swift run BMRemote --inspect /tmp -cameraAddress 10.0.1.153
 ```
 
 The camera serves its own API reference at `/control/documentation.html`.
+
+## Auto Transfer
+
+In Setup, choose a folder, enable Auto Transfer while idle, then wait for WATCHING below the page keys. The first scan of each mounted card skips its existing files. Leave BM Remote running. The panel can stay closed.
+
+The watcher checks the camera’s Web Media Manager after recording stops and periodically while idle. It queues new top-level BRAW, MOV, MP4, MXF and AVI files once two listings agree on size and modification time. Each job keeps its original folder. The tray count includes the active transfer. The folder button reveals the last copy in Finder.
+
+Transfers use HTTP byte ranges or HTTPS on a secure connection. On a stalled standard HTTP connection, BM Remote also tries the camera’s anonymous FTP service using macOS curl. The camera must allow Web Media Manager access. A card with protected or disabled file access may still allow remote control.
+
+The queue persists per camera address. Disabling Auto Transfer pauses queued copies and stops watching for new clips. Re-enabling resumes pending work. Interrupted downloads stay in hidden partial files until their byte count matches the camera listing. Keep the card mounted until the queue clears. Existing local files get a numbered sibling. BM Remote never deletes camera media.

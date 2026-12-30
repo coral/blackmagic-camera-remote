@@ -5,13 +5,14 @@ import SwiftUI
 /// The panel: status, the selected page, transport, and page keys.
 struct Console: View {
   let camera: Camera
-  @Bindable var ui: Presentation
+  let watcher: ClipWatcher
+  let ui: Presentation
 
   private var pages: [Page] {
     Page.allCases.filter {
       switch $0 {
       case .camera, .setup: true
-      case .color: camera.data.keys.contains { $0.hasPrefix("/colorCorrection/") }
+      case .color: camera.data.keys.contains(where: Endpoint.isColorCorrection)
       case .audio: camera.audioChannels > 0
       case .format: camera.formatSelection != nil
       }
@@ -22,6 +23,7 @@ struct Console: View {
     let pages = pages
     // Keep the selection while its page is missing, to return after reconnecting.
     let page = pages.contains(ui.page) ? ui.page : .camera
+    let size = RemotePanel.size(withTransfers: watcher.enabled)
     VStack(spacing: 0) {
       header.frame(width: 328, height: 24)
       Rule()
@@ -42,10 +44,14 @@ struct Console: View {
         }
       }
       .frame(width: 332, height: 40)
+      if watcher.enabled {
+        Rule()
+        TransferBar(watcher: watcher).frame(width: 328, height: 28)
+      }
     }
     .font(.system(size: 11, weight: .semibold))
     .foregroundStyle(.white)
-    .frame(width: RemotePanel.size.width, height: RemotePanel.size.height)
+    .frame(width: size.width, height: size.height)
     .background(
       LinearGradient(
         colors: [Color(white: 0.24), Color(white: 0.155), Color(white: 0.12)],
@@ -77,7 +83,7 @@ struct Console: View {
 
   @ViewBuilder private func content(_ page: Page) -> some View {
     if page == .setup {
-      SetupPage(camera: camera, ui: ui)
+      SetupPage(camera: camera, watcher: watcher, ui: ui)
     } else if !camera.connected {
       VStack(spacing: 16) {
         Text("OFFLINE").foregroundStyle(.secondary)
@@ -149,7 +155,7 @@ private struct Timecode: View {
         readout(clock.display())
       }
     } else {
-      readout(camera.timecode)
+      readout(clock.display())
     }
   }
 

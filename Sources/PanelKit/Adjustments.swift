@@ -6,6 +6,7 @@ extension Comparable {
   }
 }
 
+/// A number that a control changes in steps within a range.
 private struct Adjustment {
   @Binding var value: Double
   let range: ClosedRange<Double>
@@ -20,8 +21,11 @@ private struct Adjustment {
     let result = rounded.clamped(to: range)
     if result != value { value = result }
   }
+
+  func move(by steps: Double) { set(value + steps * step) }
 }
 
+/// Changes a value by dragging vertically or scrolling.
 private struct TrackingArea: NSViewRepresentable {
   let model: Adjustment
   let travel: CGFloat
@@ -73,7 +77,7 @@ private struct TrackingArea: NSViewRepresentable {
       wheel += event.hasPreciseScrollingDeltas ? event.scrollingDeltaY / 8 : event.scrollingDeltaY
       let steps = wheel.rounded(.towardZero)
       wheel -= steps
-      if steps != 0 { model.set(model.value + steps * model.step) }
+      if steps != 0 { model.move(by: steps) }
     }
   }
 
@@ -88,15 +92,10 @@ extension View {
   fileprivate func adjustable(_ model: Adjustment, travel: CGFloat) -> some View {
     overlay(TrackingArea(model: model, travel: travel))
       .accessibilityElement(children: .ignore)
-      .accessibilityValue(model.value.formatted())
-      .accessibilityAdjustableAction { action in
-        model.set(model.value + (action == .increment ? model.step : -model.step))
-      }
+      .accessibilityValue(number(model.value))
+      .accessibilityAdjustableAction { model.move(by: $0 == .increment ? 1 : -1) }
       .focusable()
-      .onMoveCommand { direction in
-        model.set(
-          model.value + (direction == .up || direction == .right ? model.step : -model.step))
-      }
+      .onMoveCommand { model.move(by: $0 == .up || $0 == .right ? 1 : -1) }
   }
 }
 
@@ -182,7 +181,7 @@ public struct Fader: View {
             }
             if major {
               let db = model.range.upperBound - ratio * model.span
-              let label = Text(db.formatted(.number.precision(.fractionLength(0...1))))
+              let label = Text(number(db, decimals: 1))
                 .font(.system(size: 9, weight: .medium, design: .monospaced))
                 .foregroundStyle(.white.opacity(0.75))
               context.draw(
@@ -288,8 +287,6 @@ public struct TrimTrack: View {
     .frame(height: 18)
     .accessibilityElement()
     .accessibilityValue(number(model.value))
-    .accessibilityAdjustableAction { direction in
-      model.set(model.value + (direction == .increment ? 0.01 : -0.01))
-    }
+    .accessibilityAdjustableAction { model.move(by: $0 == .increment ? 10 : -10) }
   }
 }

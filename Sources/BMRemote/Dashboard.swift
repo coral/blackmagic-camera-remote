@@ -22,8 +22,12 @@ struct Dashboard: View {
       Spacer(minLength: 0)
       Grid(horizontalSpacing: 10, verticalSpacing: 14) {
         GridRow {
-          stepped("ISO", "iso", "supportedISOs")
-          stepped("GAIN · dB", "gain", "supportedGains")
+          stepped(
+            "ISO", Endpoint.iso, "iso",
+            options: camera.obj(Endpoint.supportedISOs).nums("supportedISOs"))
+          stepped(
+            "GAIN · dB", Endpoint.gain, "gain",
+            options: camera.obj(Endpoint.supportedGains).nums("supportedGains"))
         }
         GridRow {
           VStack(spacing: 9) {
@@ -37,12 +41,12 @@ struct Dashboard: View {
         }
       }
       Spacer(minLength: 0)
-      if camera.data["/video/whiteBalance"] != nil {
+      if camera.data[Endpoint.whiteBalance] != nil {
         Rule()
         HStack {
-          whiteBalance("whiteBalance", "WB · K", step: 50)
-          Key(title: "AWB", width: 42) { camera.action("/video/whiteBalance/doAuto") }
-          whiteBalance("whiteBalanceTint", "TINT", step: 1, neutral: 0)
+          whiteBalance("WB · K", Endpoint.whiteBalance, "whiteBalance", step: 50)
+          Key(title: "AWB", width: 42) { camera.action(Endpoint.whiteBalance + "/doAuto") }
+          whiteBalance("TINT", Endpoint.tint, "whiteBalanceTint", step: 1, neutral: 0)
         }
       }
       if !lenses.isEmpty {
@@ -104,29 +108,28 @@ struct Dashboard: View {
 
   // MARK: Exposure
 
-  @ViewBuilder private func stepped(_ title: String, _ key: String, _ list: String) -> some View {
-    let options = camera.obj("/video/" + list).nums(list)
-    if let value = camera.obj("/video/" + key).num(key), !options.isEmpty {
-      StepDisplay(name: title, value: value, options: options) {
-        camera.put("/video/" + key, [key: $0])
-      }
+  @ViewBuilder private func stepped(
+    _ title: String, _ path: String, _ key: String, options: [Double]
+  ) -> some View {
+    if let value = camera.obj(path).num(key), !options.isEmpty {
+      StepDisplay(name: title, value: value, options: options) { camera.put(path, [key: $0]) }
     }
   }
 
-  private var angles: [Double] { camera.obj("/video/supportedShutters").nums("shutterAngles") }
-  private var speeds: [Double] { camera.obj("/video/supportedShutters").nums("shutterSpeeds") }
+  private var angles: [Double] { camera.obj(Endpoint.supportedShutters).nums("shutterAngles") }
+  private var speeds: [Double] { camera.obj(Endpoint.supportedShutters).nums("shutterSpeeds") }
 
   @ViewBuilder private var shutter: some View {
-    let state = camera.obj("/video/shutter")
+    let state = camera.obj(Endpoint.shutter)
     Group {
       if let angle = state.num("shutterAngle"), let widest = angles.max() {
         // Cameras report angles in degrees or in hundredths of a degree.
         StepDisplay(
           name: "SHUTTER · °", value: angle, options: angles, scale: widest > 360 ? 100 : 1
-        ) { camera.put("/video/shutter", ["shutterAngle": $0]) }
+        ) { camera.put(Endpoint.shutter, ["shutterAngle": $0]) }
       } else if let speed = state.num("shutterSpeed"), !speeds.isEmpty {
         StepDisplay(name: "SHUTTER · 1/s", value: speed, options: speeds) {
-          camera.put("/video/shutter", ["shutterSpeed": $0])
+          camera.put(Endpoint.shutter, ["shutterSpeed": $0])
         }
       }
     }
@@ -134,18 +137,17 @@ struct Dashboard: View {
   }
 
   @ViewBuilder private var shutterUnit: some View {
-    let path = "/video/shutter/measurement"
-    if let unit = camera.obj(path).text("measurement") {
+    if let current = camera.obj(Endpoint.shutterUnit).text("measurement") {
       HStack {
-        Key(title: "ANGLE", lit: unit == "ShutterAngle", width: 68) {
-          camera.put(path, ["measurement": "ShutterAngle"])
-        }
-        .disabled(angles.isEmpty)
-        Key(title: "SPEED", lit: unit == "ShutterSpeed", width: 68) {
-          camera.put(path, ["measurement": "ShutterSpeed"])
-        }
-        .disabled(speeds.isEmpty)
+        shutterUnit("ANGLE", "ShutterAngle", current).disabled(angles.isEmpty)
+        shutterUnit("SPEED", "ShutterSpeed", current).disabled(speeds.isEmpty)
       }
+    }
+  }
+
+  private func shutterUnit(_ title: String, _ unit: String, _ current: String) -> some View {
+    Key(title: title, lit: unit == current, width: 68) {
+      camera.put(Endpoint.shutterUnit, ["measurement": unit])
     }
   }
 
@@ -156,8 +158,7 @@ struct Dashboard: View {
   ]
 
   @ViewBuilder private var autoExposure: some View {
-    let path = "/video/autoExposure"
-    let state = camera.obj(path)
+    let state = camera.obj(Endpoint.autoExposure)
     if let mode = state.text("mode") {
       let types =
         lenses.contains("iris") ? ["Shutter", "Iris", "Iris,Shutter", "Shutter,Iris"] : ["Shutter"]
@@ -169,7 +170,7 @@ struct Dashboard: View {
           Menu(exposureLabel(reported.isEmpty ? type : reported)) {
             ForEach(types, id: \.self) { option in
               Button(exposureLabel(option)) {
-                camera.put(path, ["mode": "Continuous", "type": option])
+                camera.put(Endpoint.autoExposure, ["mode": "Continuous", "type": option])
               }
             }
           }
@@ -184,7 +185,9 @@ struct Dashboard: View {
         HStack(spacing: 6) {
           ForEach(Self.exposureModes, id: \.mode) { item in
             Key(title: item.title, lit: mode == item.mode, width: 45) {
-              camera.put(path, ["mode": item.mode, "type": item.mode == "Off" ? "" : type])
+              camera.put(
+                Endpoint.autoExposure,
+                ["mode": item.mode, "type": item.mode == "Off" ? "" : type])
             }
             .help(item.help)
           }
@@ -199,21 +202,20 @@ struct Dashboard: View {
   }
 
   @ViewBuilder private var filter: some View {
-    if let stop = camera.obj("/video/ndFilter").num("stop"),
-      camera.obj("/video/ndFilterSelectable").yes("selectable")
+    if let stop = camera.obj(Endpoint.filter).num("stop"),
+      camera.obj(Endpoint.filterSelectable).yes("selectable")
     {
       StepDisplay(
         name: "ND", value: stop,
-        options: camera.obj("/video/supportedNDFilters").nums("supportedStops")
-      ) { camera.put("/video/ndFilter", ["stop": $0]) }
+        options: camera.obj(Endpoint.supportedFilters).nums("supportedStops")
+      ) { camera.put(Endpoint.filter, ["stop": $0]) }
     }
   }
 
   @ViewBuilder private func whiteBalance(
-    _ key: String, _ title: String, step: Double, neutral: Double? = nil
+    _ title: String, _ path: String, _ key: String, step: Double, neutral: Double? = nil
   ) -> some View {
-    let path = "/video/" + key
-    let limits = camera.obj(path + "/description").object(key)
+    let limits = camera.obj(Endpoint.description(of: path)).object(key)
     if let value = camera.obj(path).num(key),
       let low = limits.num("min"), let high = limits.num("max"), low < high
     {
@@ -234,12 +236,12 @@ struct Dashboard: View {
 
   private var lenses: [String] {
     ["iris", "focus", "zoom"].filter {
-      camera.obj("/lens/\($0)/description").yes("controllable")
+      camera.obj(Endpoint.description(of: Endpoint.lens($0))).yes("controllable")
     }
   }
 
   @ViewBuilder private func lens(_ key: String) -> some View {
-    let path = "/lens/" + key
+    let path = Endpoint.lens(key)
     let state = camera.obj(path)
     if let position = state.normalised {
       let value = camera.binding(path, "normalised", default: position)
