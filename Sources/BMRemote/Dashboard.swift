@@ -2,117 +2,21 @@ import CameraCore
 import PanelKit
 import SwiftUI
 
-extension Dictionary where Key == String, Value == Any {
-  func num(_ key: String) -> Double? { (self[key] as? NSNumber)?.doubleValue }
-  func values(_ key: String) -> [Double] { (self[key] as? [NSNumber] ?? []).map(\.doubleValue) }
-  func yes(_ key: String) -> Bool { self[key] as? Bool == true }
-}
-func number(_ d: Double) -> String {
-  d.formatted(
-    .number.grouping(.never).precision(.fractionLength(0...2)).locale(
-      Locale(identifier: "en_US_POSIX")))
-}
-
-struct Key: View {
-  let title: String
-  var lit = false
-  var color = Color.orange
-  var width: CGFloat = 54
-  let action: () -> Void
-  var body: some View {
-    Button(action: action) { Text(title).frame(width: width, height: 24) }.buttonStyle(
-      KeyStyle(lit: lit, color: color))
-  }
-}
-struct StepDisplay: View {
-  @State private var showing = false
-  let name: String
-  let value: Double
-  let options: [Double]
-  var scale = 1.0
-  let set: (Double) -> Void
-  var body: some View {
-    VStack(spacing: 5) {
-      Text(name).tracking(0.7)
-      HStack(spacing: 2) {
-        arrow(-1)
-        Button {
-          showing = true
-        } label: {
-          Digits(number(value / scale), height: 20).frame(width: 99, height: 34).background(
-            .black.opacity(0.52), in: RoundedRectangle(cornerRadius: 4))
-        }.buttonStyle(.plain).popover(isPresented: $showing) {
-          ScrollView {
-            VStack(spacing: 2) {
-              ForEach(options, id: \.self) { v in
-                Button {
-                  showing = false
-                  set(v)
-                } label: {
-                  Text(number(v / scale)).monospacedDigit().frame(width: 95, height: 22)
-                    .background(value == v ? Color.orange.opacity(0.35) : .clear)
-                    .contentShape(Rectangle())
-                }.buttonStyle(.plain)
-              }
-            }.padding(4)
-          }.frame(width: 116, height: min(240, CGFloat(options.count * 24 + 8)))
-        }
-        arrow(1)
-      }
-    }.frame(maxWidth: .infinity)
-  }
-  func arrow(_ sign: Double) -> some View {
-    let next = options.filter { ($0 - value) * sign > 0 }.min { abs($0 - value) < abs($1 - value) }
-    return Button {
-      if let next { set(next) }
-    } label: {
-      Image(systemName: sign > 0 ? "chevron.up" : "chevron.down").frame(width: 24, height: 29)
-    }.buttonStyle(KeyStyle()).disabled(next == nil)
-  }
-}
-
 struct Dashboard: View {
   let camera: Camera
   let ui: Presentation
-  var shutter: JSON { camera.obj("/video/shutter") }
-  var angles: [Double] { camera.obj("/video/supportedShutters").values("shutterAngles") }
-  var speeds: [Double] { camera.obj("/video/supportedShutters").values("shutterSpeeds") }
-  func lens(_ key: String) -> Bool {
-    camera.obj("/lens/" + key + "/description").yes("controllable")
-  }
-  var lenses: [String] { ["iris", "focus", "zoom"].filter { lens($0) } }
+
   var body: some View {
     ViewThatFits(in: .vertical) {
       content
       ScrollView { content.padding(.vertical, 6) }
     }
   }
-  var content: some View {
+
+  private var content: some View {
     VStack(spacing: 11) {
-      if camera.data["/presets"] != nil {
-        HStack {
-          Text("SCENE FILE").tracking(1).foregroundStyle(.secondary)
-          Spacer()
-          Text(camera.active?.scene ?? "—").font(.system(.body, design: .monospaced)).lineLimit(1)
-        }
-        HStack(spacing: 8) {
-          ForEach(Array(camera.presets.prefix(5).enumerated()), id: \.element) { index, name in
-            Key(title: "\(index+1)", lit: camera.active == name, color: .green, width: 34) {
-              recall(name)
-            }.help(name.scene)
-          }
-          Menu {
-            ForEach(camera.presets, id: \.self) { name in Button(name.scene) { recall(name) } }
-          } label: {
-            Image(systemName: "ellipsis").frame(width: 25, height: 23)
-          }
-          .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-          Spacer(minLength: 0)
-          Key(title: "STORE") {
-            ui.page = .setup
-            ui.store = true
-          }
-        }
+      if camera.data[Endpoint.presets] != nil {
+        scenes
         Rule()
       }
       Spacer(minLength: 0)
@@ -123,30 +27,12 @@ struct Dashboard: View {
         }
         GridRow {
           VStack(spacing: 9) {
-            if let angle = shutter.num("shutterAngle"), !angles.isEmpty {
-              StepDisplay(
-                name: "SHUTTER · °", value: angle, options: angles,
-                scale: angles.max()! > 360 ? 100 : 1
-              ) {
-                camera.put("/video/shutter", ["shutterAngle": $0])
-              }.disabled(shutter.yes("continuousShutterAutoExposure"))
-            } else if let speed = shutter.num("shutterSpeed"), !speeds.isEmpty {
-              StepDisplay(name: "SHUTTER · 1/s", value: speed, options: speeds) {
-                camera.put("/video/shutter", ["shutterSpeed": $0])
-              }.disabled(shutter.yes("continuousShutterAutoExposure"))
-            }
-            measurement
+            shutter
+            shutterUnit
           }
           VStack(spacing: 9) {
-            exposure
-            if let nd = camera.obj("/video/ndFilter").num("stop"),
-              camera.obj("/video/ndFilterSelectable").yes("selectable")
-            {
-              StepDisplay(
-                name: "ND", value: nd,
-                options: camera.obj("/video/supportedNDFilters").values("supportedStops")
-              ) { camera.put("/video/ndFilter", ["stop": $0]) }
-            }
+            autoExposure
+            filter
           }
         }
       }
@@ -154,34 +40,15 @@ struct Dashboard: View {
       if camera.data["/video/whiteBalance"] != nil {
         Rule()
         HStack {
-          white("whiteBalance", "WB · K", 50)
+          whiteBalance("whiteBalance", "WB · K", step: 50)
           Key(title: "AWB", width: 42) { camera.action("/video/whiteBalance/doAuto") }
-          white("whiteBalanceTint", "TINT", 1)
+          whiteBalance("whiteBalanceTint", "TINT", step: 1, neutral: 0)
         }
       }
       if !lenses.isEmpty {
         Rule()
         HStack {
-          ForEach(lenses, id: \.self) { key in
-            let path = "/lens/" + key
-            let obj = camera.obj(path)
-            if let n = obj.num("normalised") ?? obj.num("normalized") {
-              VStack {
-                Text(key.uppercased())
-                if key == "iris" {
-                  HStack {
-                    if let f = obj.num("apertureStop") {
-                      Digits("F" + number(f), height: 14).fixedSize()
-                    }
-                    IrisLever(value: binding(path, n))
-                  }.disabled(obj.yes("continuousApertureAutoExposure"))
-                } else {
-                  Knob(value: binding(path, n), range: 0...1, step: 0.001, size: 40)
-                  if key == "focus" { Key(title: "AF") { camera.action(path + "/doAutoFocus") } }
-                }
-              }.frame(maxWidth: .infinity)
-            }
-          }
+          ForEach(lenses, id: \.self) { lens($0) }
         }
       }
       Spacer(minLength: 0)
@@ -191,134 +58,229 @@ struct Dashboard: View {
           ui.page = .format
         } label: {
           format.contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }
+        .buttonStyle(.plain)
       } else {
         format
       }
-    }.padding(.horizontal, 4).padding(.vertical, 10)
+    }
+    .padding(.horizontal, 4)
+    .padding(.vertical, 10)
   }
-  func binding(_ path: String, _ n: Double) -> Binding<Double> {
-    Binding(get: { n }, set: { camera.put(path, ["normalised": $0]) })
+
+  // MARK: Scenes
+
+  @ViewBuilder private var scenes: some View {
+    HStack {
+      Text("SCENE FILE").tracking(1).foregroundStyle(.secondary)
+      Spacer()
+      Text(camera.activePreset.map(SceneFile.title) ?? "—")
+        .font(.system(.body, design: .monospaced)).lineLimit(1)
+    }
+    HStack(spacing: 8) {
+      ForEach(Array(camera.presets.prefix(5).enumerated()), id: \.element) { index, file in
+        Key(title: "\(index + 1)", lit: camera.activePreset == file, color: .green, width: 34) {
+          camera.recall(file)
+        }
+        .help(SceneFile.title(file))
+      }
+      Menu {
+        ForEach(camera.presets, id: \.self) { file in
+          Button(SceneFile.title(file)) { camera.recall(file) }
+        }
+      } label: {
+        Image(systemName: "ellipsis").frame(width: 25, height: 23)
+      }
+      .menuStyle(.borderlessButton)
+      .menuIndicator(.hidden)
+      .fixedSize()
+      Spacer(minLength: 0)
+      Key(title: "STORE") {
+        ui.page = .setup
+        ui.store = true
+      }
+    }
   }
-  func recall(_ name: String) { camera.put("/presets/active", ["preset": name]) }
-  @ViewBuilder func stepped(_ title: String, _ key: String, _ list: String) -> some View {
-    let options = camera.obj("/video/" + list).values(list)
-    if let n = camera.obj("/video/" + key).num(key), !options.isEmpty {
-      StepDisplay(name: title, value: n, options: options) {
+
+  // MARK: Exposure
+
+  @ViewBuilder private func stepped(_ title: String, _ key: String, _ list: String) -> some View {
+    let options = camera.obj("/video/" + list).nums(list)
+    if let value = camera.obj("/video/" + key).num(key), !options.isEmpty {
+      StepDisplay(name: title, value: value, options: options) {
         camera.put("/video/" + key, [key: $0])
       }
     }
   }
-  var measurement: some View {
-    VStack(spacing: 8) {
-      if let mode = camera.obj("/video/shutter/measurement")["measurement"] as? String {
-        HStack {
-          ForEach(["Angle", "Speed"], id: \.self) { m in
-            Key(title: m.uppercased(), lit: mode == "Shutter" + m, width: 68) {
-              camera.put("/video/shutter/measurement", ["measurement": "Shutter" + m])
-            }.disabled(m == "Angle" ? angles.isEmpty : speeds.isEmpty)
-          }
+
+  private var angles: [Double] { camera.obj("/video/supportedShutters").nums("shutterAngles") }
+  private var speeds: [Double] { camera.obj("/video/supportedShutters").nums("shutterSpeeds") }
+
+  @ViewBuilder private var shutter: some View {
+    let state = camera.obj("/video/shutter")
+    Group {
+      if let angle = state.num("shutterAngle"), let widest = angles.max() {
+        // Cameras report angles in degrees or in hundredths of a degree.
+        StepDisplay(
+          name: "SHUTTER · °", value: angle, options: angles, scale: widest > 360 ? 100 : 1
+        ) { camera.put("/video/shutter", ["shutterAngle": $0]) }
+      } else if let speed = state.num("shutterSpeed"), !speeds.isEmpty {
+        StepDisplay(name: "SHUTTER · 1/s", value: speed, options: speeds) {
+          camera.put("/video/shutter", ["shutterSpeed": $0])
         }
       }
     }
+    .disabled(state.yes("continuousShutterAutoExposure"))
   }
-  @ViewBuilder var exposure: some View {
-    let state = camera.obj("/video/autoExposure")
-    if let mode = state["mode"] as? String {
-      let type = state["type"] as? String ?? ""
-      let types = lens("iris") ? ["Shutter", "Iris", "Iris,Shutter", "Shutter,Iris"] : ["Shutter"]
+
+  @ViewBuilder private var shutterUnit: some View {
+    let path = "/video/shutter/measurement"
+    if let unit = camera.obj(path).text("measurement") {
+      HStack {
+        Key(title: "ANGLE", lit: unit == "ShutterAngle", width: 68) {
+          camera.put(path, ["measurement": "ShutterAngle"])
+        }
+        .disabled(angles.isEmpty)
+        Key(title: "SPEED", lit: unit == "ShutterSpeed", width: 68) {
+          camera.put(path, ["measurement": "ShutterSpeed"])
+        }
+        .disabled(speeds.isEmpty)
+      }
+    }
+  }
+
+  private static let exposureModes = [
+    (mode: "Off", title: "OFF", help: "Manual exposure"),
+    (mode: "OneShot", title: "ONCE", help: "Set exposure once"),
+    (mode: "Continuous", title: "AUTO", help: "Continuous auto exposure"),
+  ]
+
+  @ViewBuilder private var autoExposure: some View {
+    let path = "/video/autoExposure"
+    let state = camera.obj(path)
+    if let mode = state.text("mode") {
+      let types =
+        lenses.contains("iris") ? ["Shutter", "Iris", "Iris,Shutter", "Shutter,Iris"] : ["Shutter"]
+      let reported = state.text("type") ?? ""
+      let type = types.contains(reported) ? reported : "Shutter"
       VStack(spacing: 7) {
         Text("AUTO EXPOSURE").tracking(0.7)
         if types.count > 1 {
-          Menu(type.isEmpty ? "Shutter" : type.replacingOccurrences(of: ",", with: " → ")) {
+          Menu(exposureLabel(reported.isEmpty ? type : reported)) {
             ForEach(types, id: \.self) { option in
-              Button(option.replacingOccurrences(of: ",", with: " → ")) {
-                camera.put("/video/autoExposure", ["mode": "Continuous", "type": option])
+              Button(exposureLabel(option)) {
+                camera.put(path, ["mode": "Continuous", "type": option])
               }
             }
-          }.frame(width: 145, height: 32).controlSize(.small).disabled(mode != "Continuous")
+          }
+          .frame(width: 145, height: 32)
+          .controlSize(.small)
+          .disabled(mode != "Continuous")
         } else {
-          Text("SHUTTER").foregroundStyle(.secondary).frame(width: 145, height: 32).background(
-            .black.opacity(0.38), in: RoundedRectangle(cornerRadius: 4))
+          Text("SHUTTER").foregroundStyle(.secondary)
+            .frame(width: 145, height: 32)
+            .background(.black.opacity(0.38), in: RoundedRectangle(cornerRadius: 4))
         }
         HStack(spacing: 6) {
-          ForEach(["Off", "OneShot", "Continuous"], id: \.self) { m in
-            Key(
-              title: m == "Continuous" ? "AUTO" : m == "Off" ? "OFF" : "ONCE", lit: mode == m,
-              width: 45
-            ) {
-              camera.put(
-                "/video/autoExposure",
-                ["mode": m, "type": m == "Off" ? "" : types.contains(type) ? type : "Shutter"])
-            }.help(
-              m == "Continuous"
-                ? "Continuous auto exposure" : m == "Off" ? "Manual exposure" : "Set exposure once")
+          ForEach(Self.exposureModes, id: \.mode) { item in
+            Key(title: item.title, lit: mode == item.mode, width: 45) {
+              camera.put(path, ["mode": item.mode, "type": item.mode == "Off" ? "" : type])
+            }
+            .help(item.help)
           }
         }
-      }.frame(maxWidth: .infinity)
+      }
+      .frame(maxWidth: .infinity)
     }
   }
-  @ViewBuilder func white(_ key: String, _ title: String, _ step: Double) -> some View {
+
+  private func exposureLabel(_ type: String) -> String {
+    type.replacingOccurrences(of: ",", with: " → ")
+  }
+
+  @ViewBuilder private var filter: some View {
+    if let stop = camera.obj("/video/ndFilter").num("stop"),
+      camera.obj("/video/ndFilterSelectable").yes("selectable")
+    {
+      StepDisplay(
+        name: "ND", value: stop,
+        options: camera.obj("/video/supportedNDFilters").nums("supportedStops")
+      ) { camera.put("/video/ndFilter", ["stop": $0]) }
+    }
+  }
+
+  @ViewBuilder private func whiteBalance(
+    _ key: String, _ title: String, step: Double, neutral: Double? = nil
+  ) -> some View {
     let path = "/video/" + key
-    if let n = camera.obj(path).num(key),
-      let limits = camera.obj(path + "/description")[key] as? JSON,
+    let limits = camera.obj(path + "/description").object(key)
+    if let value = camera.obj(path).num(key),
       let low = limits.num("min"), let high = limits.num("max"), low < high
     {
       VStack(spacing: 6) {
         Text(title).tracking(1)
-        EditableDisplay(value: n, range: low...high) { camera.put(path, [key: $0]) }
+        EditableDisplay(title: title, value: value, range: low...high) {
+          camera.put(path, [key: $0.rounded()])
+        }
         Knob(
-          value: Binding(get: { n }, set: { camera.put(path, [key: $0]) }), range: low...high,
-          step: step, size: lenses.isEmpty ? 60 : 42, neutral: key.hasSuffix("Tint") ? 0 : nil)
-      }.frame(maxWidth: .infinity)
+          value: camera.binding(path, key, default: value), range: low...high, step: step,
+          size: lenses.isEmpty ? 60 : 42, neutral: neutral)
+      }
+      .frame(maxWidth: .infinity)
     }
   }
-  var format: some View {
-    let f = camera.obj("/system/format")
-    let slots = camera.obj("/media/workingset")["workingset"] as? [Any] ?? []
-    let active = slots.compactMap { $0 as? JSON }.first { $0.yes("activeDisk") }
+
+  // MARK: Lens
+
+  private var lenses: [String] {
+    ["iris", "focus", "zoom"].filter {
+      camera.obj("/lens/\($0)/description").yes("controllable")
+    }
+  }
+
+  @ViewBuilder private func lens(_ key: String) -> some View {
+    let path = "/lens/" + key
+    let state = camera.obj(path)
+    if let position = state.normalised {
+      let value = camera.binding(path, "normalised", default: position)
+      VStack {
+        Text(key.uppercased())
+        if key == "iris" {
+          HStack {
+            if let stop = state.num("apertureStop") {
+              Digits("F" + number(stop), height: 14).fixedSize()
+            }
+            IrisLever(value: value)
+          }
+          .disabled(state.yes("continuousApertureAutoExposure"))
+        } else {
+          Knob(value: value, range: 0...1, step: 0.001, size: 40)
+          if key == "focus" { Key(title: "AF") { camera.action(path + "/doAutoFocus") } }
+        }
+      }
+      .frame(maxWidth: .infinity)
+    }
+  }
+
+  // MARK: Format
+
+  private var format: some View {
+    let format = camera.obj(Endpoint.format)
     return HStack {
-      if let codec = f["codec"] as? String {
-        Text(codecLabel(codec))
+      if let codec = format.text("codec") { Text(codecLabel(codec)) }
+      if let height = format.object("recordResolution").num("height") {
+        Text(number(height) + "p")
       }
-      if let res = f["recordResolution"] as? JSON, let h = res.num("height") {
-        Text(number(h) + "p")
-      }
-      if let fps = f["frameRate"] as? String { Text(fps) }
-      if f.yes("offSpeedEnabled"), let sensor = f.num("offSpeedFrameRate") {
-        Text(number(sensor) + " fps").foregroundStyle(.orange)
+      if let rate = format.text("frameRate") { Text(rate) }
+      if format.yes("offSpeedEnabled"), let rate = format.num("offSpeedFrameRate") {
+        Text(number(rate) + " fps").foregroundStyle(.orange)
       }
       Spacer()
-      if let time = active?["remainingRecordTime"] as? Int {
-        Text("\(time/60)m \(time%60)s").foregroundStyle(.orange)
+      if let time = camera.remainingRecordTime {
+        Text("\(time / 60)m \(time % 60)s").foregroundStyle(.orange)
       }
-    }.font(.system(size: 12, weight: .medium, design: .monospaced)).lineLimit(1)
-  }
-}
-struct EditableDisplay: View {
-  let value: Double
-  let range: ClosedRange<Double>
-  let set: (Double) -> Void
-  @State private var editing = false
-  @State private var text = ""
-  @FocusState private var focus: Bool
-  var body: some View {
-    Group {
-      if editing {
-        TextField("", text: $text).focused($focus).onAppear { focus = true }
-          .onSubmit {
-            if let v = Double(text), range.contains(v) { set(v) }
-            editing = false
-          }
-          .onChange(of: focus) { if !focus { editing = false } }
-      } else {
-        Button {
-          text = number(value)
-          editing = true
-        } label: {
-          Digits(number(value), height: 19)
-        }.buttonStyle(.plain)
-      }
-    }.frame(width: 90, height: 30)
+    }
+    .font(.system(size: 12, weight: .medium, design: .monospaced))
+    .lineLimit(1)
   }
 }

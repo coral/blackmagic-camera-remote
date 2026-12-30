@@ -1,17 +1,23 @@
 import SwiftUI
 
+extension Comparable {
+  public func clamped(to range: ClosedRange<Self>) -> Self {
+    min(range.upperBound, max(range.lowerBound, self))
+  }
+}
+
 private struct Adjustment {
   @Binding var value: Double
   let range: ClosedRange<Double>
   let step: Double
   var neutral: Double?
   var span: Double { range.upperBound - range.lowerBound }
-  var fraction: Double { span > 0 ? min(1, max(0, (value - range.lowerBound) / span)) : 0 }
+  var fraction: Double { span > 0 ? ((value - range.lowerBound) / span).clamped(to: 0...1) : 0 }
 
   func set(_ target: Double) {
     guard step > 0 else { return }
     let rounded = range.lowerBound + ((target - range.lowerBound) / step).rounded() * step
-    let result = min(range.upperBound, max(range.lowerBound, rounded))
+    let result = rounded.clamped(to: range)
     if result != value { value = result }
   }
 }
@@ -31,6 +37,9 @@ private struct TrackingArea: NSViewRepresentable {
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    // The panel moves by its background, which includes any view that allows it.
+    override var mouseDownCanMoveWindow: Bool { false }
+
     override func mouseDown(with event: NSEvent) {
       guard let model else { return }
       if event.clickCount == 2, let neutral = model.neutral {
@@ -47,7 +56,7 @@ private struct TrackingArea: NSViewRepresentable {
       let delta = (y - previousY) / max(1, travel) * model.span
       let next = start + delta * (event.modifierFlags.contains(.shift) ? 0.1 : 1.0)
       previousY = y
-      self.start = min(model.range.upperBound, max(model.range.lowerBound, next))
+      self.start = next.clamped(to: model.range)
       model.set(next)
     }
 
@@ -230,5 +239,57 @@ public struct IrisLever: View {
       .offset(y: 30 - model.fraction * 60)
     }.frame(width: 58, height: 102).adjustable(model, travel: 60)
       .accessibilityLabel("Iris")
+  }
+}
+
+public struct TrimTrack: View {
+  private let model: Adjustment
+  @State private var start: Double?
+
+  public init(value: Binding<Double>, range: ClosedRange<Double>) {
+    model = Adjustment(value: value, range: range, step: 0.001)
+  }
+
+  public var body: some View {
+    GeometryReader { geo in
+      let travel = max(1, geo.size.width - 10)
+      ZStack(alignment: .leading) {
+        Capsule().fill(.black).frame(height: 9)
+        HStack(spacing: 0) {
+          ForEach(0..<24, id: \.self) { _ in
+            Rectangle().fill(.white.opacity(0.15)).frame(width: 1, height: 6)
+            Spacer(minLength: 0)
+          }
+        }
+        .padding(.horizontal, 5)
+        RoundedRectangle(cornerRadius: 2)
+          .fill(
+            LinearGradient(
+              colors: [.gray, .white, .gray], startPoint: .leading, endPoint: .trailing)
+          )
+          .frame(width: 10, height: 14)
+          .offset(x: travel * model.fraction)
+      }
+      .frame(height: 18)
+      .contentShape(Rectangle())
+      .gesture(
+        DragGesture(minimumDistance: 0)
+          .onChanged { drag in
+            let origin = start ?? model.value
+            start = origin
+            if NSEvent.modifierFlags.contains(.shift) {
+              model.set(origin + drag.translation.width / travel * model.span / 10)
+            } else {
+              model.set(model.range.lowerBound + (drag.location.x - 5) / travel * model.span)
+            }
+          }
+          .onEnded { _ in start = nil })
+    }
+    .frame(height: 18)
+    .accessibilityElement()
+    .accessibilityValue(number(model.value))
+    .accessibilityAdjustableAction { direction in
+      model.set(model.value + (direction == .increment ? 0.01 : -0.01))
+    }
   }
 }

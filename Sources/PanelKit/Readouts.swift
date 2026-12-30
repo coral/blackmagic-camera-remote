@@ -1,44 +1,10 @@
 import SwiftUI
 
-public struct KeyStyle: ButtonStyle {
-  @Environment(\.isEnabled) private var enabled
-  private let lit: Bool
-  private let color: Color
-
-  public init(lit: Bool = false, color: Color = .orange) {
-    self.lit = lit
-    self.color = color
-  }
-
-  public func makeBody(configuration: Configuration) -> some View {
-    let active = enabled && (lit || configuration.isPressed)
-    let pressed = enabled && configuration.isPressed
-    let key = RoundedRectangle(cornerRadius: 4, style: .continuous)
-    let tint = active ? color : Color(white: 0.195)
-    return configuration.label
-      .foregroundStyle(active ? Color.black.opacity(0.88) : .white.opacity(0.93))
-      .font(.system(size: 10, weight: .bold))
-      .background {
-        key.fill(tint)
-          .overlay(
-            key.fill(
-              LinearGradient(
-                colors: [.white.opacity(0.11), .clear, .black.opacity(0.13)], startPoint: .top,
-                endPoint: .bottom))
-          )
-          .overlay(key.strokeBorder(.white.opacity(active ? 0.44 : 0.09), lineWidth: 0.7))
-          .shadow(color: .black.opacity(0.9), radius: pressed ? 0 : 1, y: pressed ? 0 : 1.6)
-      }
-      .offset(y: pressed ? 1 : 0)
-      .background {
-        key.inset(by: -1.4).fill(.black.opacity(0.86))
-          .shadow(
-            color: active ? color.opacity(0.52) : .white.opacity(0.16), radius: active ? 4 : 0.3,
-            y: 0.7)
-      }
-      .contentShape(Rectangle())
-      .opacity(enabled ? 1 : 0.45)
-  }
+/// Formats a value with up to two decimals, the same in every locale.
+public func number(_ value: Double) -> String {
+  value.formatted(
+    .number.grouping(.never).precision(.fractionLength(0...2))
+      .locale(Locale(identifier: "en_US_POSIX")))
 }
 
 public struct Digits: View {

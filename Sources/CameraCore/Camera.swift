@@ -1,59 +1,62 @@
 import Foundation
 import Observation
 
+/// A connection to one camera, and the last state it reported.
+///
+/// `data` holds the latest value of each REST property by path. A property the
+/// camera doesn't support is absent, which is how the interface decides what to show.
 @MainActor @Observable
 public final class Camera {
-  public internal(set) var data: [String: Any] = [:]
+  public private(set) var data: JSON = [:]
   public private(set) var timecode: String?
   public private(set) var connected = false
-  public var error: String?
-  public var address = UserDefaults.standard.string(forKey: "cameraAddress") ?? "10.0.1.153"
+  public private(set) var address =
+    UserDefaults.standard.string(forKey: "cameraAddress") ?? "10.0.1.153"
+  /// Addresses of cameras found with Bonjour, by name.
   public private(set) var devices: [String: String] = [:]
   public private(set) var recordingPending = false
   public private(set) var formatPending = false
+  public var error: String?
 
+  @ObservationIgnored private let configuration: () -> URLSessionConfiguration
   @ObservationIgnored private let discovery = Discovery()
   @ObservationIgnored private var ids: [String: String] = [:]
   @ObservationIgnored private var api: CameraAPI?
   @ObservationIgnored private var monitor: Task<Void, Never>?
   @ObservationIgnored private var stream: Task<Void, Never>?
   @ObservationIgnored private var refreshTask: Task<Void, Never>?
+  /// Properties the camera currently sends events for. The rest are polled.
   @ObservationIgnored private var subscriptions: Set<String> = []
-  @ObservationIgnored private var pending: [String: [String: Any]] = [:]
+  /// Bodies waiting for the write in progress on the same path.
+  @ObservationIgnored private var pending: [String: JSON] = [:]
   @ObservationIgnored private var writing: Set<String> = []
+  /// Counts events and writes per path, to discard reads that began before them.
   @ObservationIgnored private var revision: [String: Int] = [:]
 
-  @ObservationIgnored private let configuration: () -> URLSessionConfiguration
-  public init() { configuration = { .ephemeral } }
+  public convenience init() { self.init { .ephemeral } }
+
   init(configuration: @escaping () -> URLSessionConfiguration) {
     self.configuration = configuration
   }
+
+  // MARK: Connection
+
+  public func start() {
+    guard monitor == nil else { return }
+    discovery.update = { [weak self] in self?.discovered($0, at: $1, id: $2) }
+    discovery.start()
+    begin(address)
+  }
+
   public func stop() {
+    discovery.stop()
     monitor?.cancel()
     monitor = nil
     clear()
   }
 
-  public func start() {
-    guard monitor == nil else { return }
-    discovery.update = { [weak self] name, host, id in
-      guard let self else { return }
-      if let old = devices[name] { ids[old] = nil }
-      devices[name] = host
-      guard let host, let id else { return }
-      ids[host] = id
-      if host == address {
-        UserDefaults.standard.set(id, forKey: "cameraID")
-      } else if !connected, UserDefaults.standard.string(forKey: "cameraID") == id {
-        connect(host)
-      }
-    }
-    discovery.start()
-    begin(address)
-  }
-
   public func connect(_ address: String) {
-    guard Control.base(address) != nil else {
+    guard CameraAPI.base(for: address) != nil else {
       error = "Invalid address"
       return
     }
@@ -62,12 +65,25 @@ public final class Camera {
     begin(address)
   }
 
-  func begin(_ host: String) {
+  /// Follows the last camera by its ID when its address changes.
+  private func discovered(_ name: String, at host: String?, id: String?) {
+    if let old = devices[name] { ids[old] = nil }
+    devices[name] = host
+    guard let host, let id else { return }
+    ids[host] = id
+    if host == address {
+      UserDefaults.standard.set(id, forKey: "cameraID")
+    } else if !connected, UserDefaults.standard.string(forKey: "cameraID") == id {
+      connect(host)
+    }
+  }
+
+  func begin(_ address: String) {
     monitor?.cancel()
     clear()
-    address = host
+    self.address = address
     error = nil
-    guard let base = Control.base(host) else {
+    guard let base = CameraAPI.base(for: address) else {
       error = "Invalid address"
       return
     }
@@ -106,145 +122,78 @@ public final class Camera {
     timecode = nil
   }
 
+  /// Whether the connection is still in use. Check after every suspension.
   private func current(_ client: CameraAPI) -> Bool {
     api?.session === client.session && !Task.isCancelled
   }
 
-  private var paths: [String] {
-    Control.properties
-      + Control.audio((data["/audio/channels"] as? [String: Int])?["channels"] ?? 0)
+  private func report(_ error: Error, from client: CameraAPI) {
+    if current(client) { self.error = error.localizedDescription }
   }
 
+  // MARK: Reading
+
+  private var livePaths: [String] { Endpoint.live + Endpoint.audio(audioChannels) }
+  private var allPaths: [String] { livePaths + Endpoint.occasional }
+
+  /// Loads everything, then keeps it current until the camera stops answering.
   private func observe(_ client: CameraAPI) async throws {
-    let product = try await client.request("/system/product")
+    let product = try await client.get(Endpoint.product)
     guard current(client) else { return }
-    guard let info = try JSONSerialization.jsonObject(with: product) as? [String: Any] else {
+    guard let info = try JSONSerialization.jsonObject(with: product) as? JSON else {
       throw URLError(.badServerResponse)
     }
-    data["/system/product"] = info
+    store(info, at: Endpoint.product)
     error = nil
-    await refresh(["/audio/channels", "/event/list", "/system/supportedFormats"], client)
-    await refresh(paths, client)
+    await refresh([Endpoint.audioChannels], client)
+    await refresh(allPaths, client)
     guard current(client) else { return }
     connected = true
-    stream = Task { await self.events(client) }
+    stream = Task { await followEvents(client) }
     var tick = 0
     while current(client) {
       try await Task.sleep(for: .seconds(subscriptions.isEmpty ? 1 : 3))
-      _ = try await client.request("/system/product")
+      _ = try await client.get(Endpoint.product)
       guard current(client) else { return }
       tick += 1
-      let missing = paths.filter {
-        !subscriptions.contains($0) && (data[$0] != nil || $0 == "/transports/0/timecode")
-      }
       if tick % 10 == 0 {
-        await refresh(paths, client)
-      } else if !missing.isEmpty {
-        await refresh(missing, client)
+        await refresh(allPaths, client)
+      } else {
+        await refresh(
+          livePaths.filter {
+            !subscriptions.contains($0) && (data[$0] != nil || $0 == Endpoint.timecode)
+          }, client)
       }
     }
   }
 
-  private func refresh(_ fields: [String], _ client: CameraAPI) async {
-    guard current(client) else { return }
+  private func refresh(_ paths: [String], _ client: CameraAPI) async {
+    guard current(client), !paths.isEmpty else { return }
     let versions = revision
-    await withTaskGroup(of: (String, Data?).self) { group in
-      for path in fields {
+    await withTaskGroup(of: (path: String, raw: Data?).self) { group in
+      for path in paths {
         group.addTask {
-          do { return (path, try await client.request(path)) } catch let e as HTTPFailure
-            where [404, 501].contains(e.code)
-          { return (path, Data()) } catch { return (path, nil) }
+          do {
+            return (path, try await client.get(path))
+          } catch let failure as HTTPFailure where failure.isUnsupported {
+            return (path, Data())
+          } catch {
+            return (path, nil)
+          }
         }
       }
       for await (path, raw) in group {
         guard current(client), versions[path] == revision[path], !writing.contains(path), let raw
         else { continue }
         if raw.isEmpty {
-          if path == "/transports/0/timecode" {
-            timecode = nil
-          } else if data[path] != nil {
-            data[path] = nil
-          }
+          store(nil, at: path)
         } else if let value = try? JSONSerialization.jsonObject(
           with: raw, options: .fragmentsAllowed)
         {
-          if path == "/transports/0/timecode" {
-            timecode = (value as? [String: Any])?["display"] as? String
-          } else if (data[path] as? NSObject)?.isEqual(value) != true {
-            data[path] = value
-          }
+          store(value, at: path)
         }
       }
     }
-  }
-
-  private func events(_ client: CameraAPI) async {
-    var parts = URLComponents(
-      url: client.base.appendingPathComponent("event/websocket"), resolvingAgainstBaseURL: false)!
-    parts.scheme = parts.scheme == "https" ? "wss" : "ws"
-    guard let url = parts.url else { return }
-    while current(client) {
-      let socket = client.session.webSocketTask(with: url)
-      socket.resume()
-      do {
-        let wanted = Set(paths).intersection(Control.events(data["/event/list"]))
-        guard !wanted.isEmpty else { throw URLError(.unsupportedURL) }
-        let message = try JSONSerialization.data(
-          withJSONObject: [
-            "type": "request",
-            "data": ["action": "subscribe", "properties": wanted.sorted()] as [String: Any],
-          ] as [String: Any])
-        try await socket.send(.string(String(decoding: message, as: UTF8.self)))
-        while current(client) {
-          let bytes: Data
-          switch try await socket.receive() {
-          case .data(let b): bytes = b
-          case .string(let s): bytes = Data(s.utf8)
-          @unknown default: continue
-          }
-          guard current(client),
-            let root = try? JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-            let body = root["data"] as? [String: Any]
-          else { continue }
-          if let values = body["values"] as? [String: Any] {
-            subscriptions.formUnion(values.keys)
-            for (path, value) in values where wanted.contains(path) { ingest(path, value) }
-          } else if let path = body["property"] as? String, wanted.contains(path),
-            let value = body["value"]
-          {
-            subscriptions.insert(path)
-            ingest(path, value)
-          }
-        }
-      } catch {}
-      socket.cancel(with: .goingAway, reason: nil)
-      guard current(client) else { return }
-      subscriptions = []
-      try? await Task.sleep(for: .seconds(4))
-    }
-  }
-
-  func ingest(_ path: String, _ value: Any) {
-    guard !writing.contains(path) else { return }
-    revision[path, default: 0] += 1
-    if path == "/transports/0/timecode" {
-      timecode = (value as? [String: Any])?["display"] as? String
-      return
-    }
-    if value is NSNull {
-      data[path] = nil
-      return
-    }
-    let changed = (data[path] as? NSObject)?.isEqual(value) != true
-    guard changed else { return }
-    data[path] = value
-    if needsRefresh(path) { scheduleRefresh() }
-  }
-
-  private func needsRefresh(_ path: String) -> Bool {
-    path.hasPrefix("/presets") || path.hasSuffix("/input") || path.hasSuffix("/description")
-      || ["/system/format", "/audio/channels", "/video/autoExposure", "/video/shutter/measurement"]
-        .contains(path)
   }
 
   private func scheduleRefresh() {
@@ -252,130 +201,183 @@ public final class Camera {
     refreshTask?.cancel()
     refreshTask = Task {
       try? await Task.sleep(for: .milliseconds(200))
-      await refresh(paths, api)
+      await refresh(allPaths, api)
     }
   }
 
-  public func applyFormat(_ body: [String: Any]) {
-    guard connected, let api, !formatPending, !recordingPending,
-      (data["/transports/0/record"] as? [String: Any])?["recording"] as? Bool == false
-    else { return }
-    guard Control.validFormat(body, supported: data["/system/supportedFormats"]) else {
-      error = "Unsupported format"
-      return
+  private var availableEvents: Set<String> {
+    EventMessage.available(data[Endpoint.eventList]).intersection(allPaths)
+  }
+
+  private func followEvents(_ client: CameraAPI) async {
+    while current(client) {
+      // The first request for the list may have failed.
+      if availableEvents.isEmpty { await refresh([Endpoint.eventList], client) }
+      let wanted = availableEvents
+      if !wanted.isEmpty { try? await listen(to: wanted, client) }
+      guard current(client) else { return }
+      subscriptions = []
+      try? await Task.sleep(for: .seconds(4))
     }
-    error = nil
-    formatPending = true
-    let path = "/system/format"
-    Task {
-      guard current(api) else { return }
-      do {
-        _ = try await api.request(
-          path, method: "PUT", bytes: JSONSerialization.data(withJSONObject: body))
-      } catch {
-        guard current(api) else { return }
-        self.error = error.localizedDescription
-      }
-      guard current(api) else { return }
-      revision[path, default: 0] += 1
-      await refresh([path], api)
-      if current(api) {
-        formatPending = false
-        scheduleRefresh()
+  }
+
+  private func listen(to wanted: Set<String>, _ client: CameraAPI) async throws {
+    let socket = client.eventSocket()
+    socket.resume()
+    defer { socket.cancel(with: .goingAway, reason: nil) }
+    try await socket.send(.string(EventMessage.subscribe(to: wanted)))
+    while current(client) {
+      let message = try await socket.receive()
+      guard current(client) else { return }
+      for (path, value) in EventMessage.values(in: message) where wanted.contains(path) {
+        subscriptions.insert(path)
+        ingest(path, value)
       }
     }
   }
 
-  public func put(_ path: String, _ body: [String: Any]) {
-    if path == "/system/format" { return applyFormat(body) }
+  func ingest(_ path: String, _ value: Any) {
+    guard !writing.contains(path) else { return }
+    revision[path, default: 0] += 1
+    if store(value, at: path), Endpoint.affectsOthers(path) { scheduleRefresh() }
+  }
+
+  /// Stores a reported value, or removes it for nil and JSON null. Returns
+  /// whether `data` changed.
+  @discardableResult
+  private func store(_ value: Any?, at path: String) -> Bool {
+    let value = value is NSNull ? nil : value
+    if path == Endpoint.timecode {
+      timecode = (value as? JSON)?.text("display")
+      return false
+    }
+    let old = data[path]
+    if value == nil && old == nil || (old as? NSObject)?.isEqual(value) == true { return false }
+    data[path] = value
+    return true
+  }
+
+  // MARK: Writing
+
+  /// Writes a property. While one write to a path is in progress, later ones
+  /// combine, so a drag sends its latest value and not every step.
+  /// Use `apply` for the recording format.
+  public func put(_ path: String, _ body: JSON) {
     guard connected, let api else { return }
     error = nil
     let original = data[path]
-    // Immediate gesture feedback until the authoritative readback arrives.
-    if path.hasPrefix("/colorCorrection/") || path.hasSuffix("/level") || path.hasPrefix("/lens/")
-      || path.hasPrefix("/video/")
-    {
-      if var fields = original as? [String: Any] {
-        fields.merge(body) { _, new in new }
-        data[path] = fields
-      }
+    if Endpoint.showsWritesImmediately(path), let fields = original as? JSON {
+      data[path] = fields.merging(body) { $1 }
     }
-    if path.hasPrefix("/colorCorrection/") {
-      pending[path, default: [:]].merge(body) { _, new in new }
-    } else {
-      pending[path] = body
-    }
+    let queued = Endpoint.mergesWrites(path) ? pending[path] ?? [:] : [:]
+    pending[path] = queued.merging(body) { $1 }
     guard writing.insert(path).inserted else { return }
-    Task {
-      while current(api), let payload = pending.removeValue(forKey: path) {
-        do {
-          _ = try await api.request(
-            path, method: "PUT", bytes: JSONSerialization.data(withJSONObject: payload))
-        } catch {
-          guard current(api) else { return }
-          self.error = error.localizedDescription
-          data[path] = original
-          pending[path] = nil
-          break
-        }
-        try? await Task.sleep(for: .milliseconds(35))
+    Task { await write(path, confirmed: original, api) }
+  }
+
+  private func write(_ path: String, confirmed: Any?, _ client: CameraAPI) async {
+    var confirmed = confirmed
+    while current(client), let body = pending.removeValue(forKey: path) {
+      do {
+        try await client.send("PUT", path, json: encoded(body))
+        if let fields = confirmed as? JSON { confirmed = fields.merging(body) { $1 } }
+      } catch {
+        guard current(client) else { return }
+        report(error, from: client)
+        pending[path] = nil
+        store(confirmed, at: path)
+        break
       }
+      try? await Task.sleep(for: .milliseconds(35))
+    }
+    guard current(client) else { return }
+    writing.remove(path)
+    revision[path, default: 0] += 1
+    if Endpoint.affectsOthers(path) { scheduleRefresh() }
+    let exposure = [Endpoint.iso, Endpoint.gain]
+    await refresh(exposure.contains(path) ? exposure : [path], client)
+  }
+
+  /// Changes the recording format, replacing settings that the selected
+  /// resolution doesn't support.
+  public func apply(_ selection: FormatSelection) {
+    guard canChangeFormat, let api else { return }
+    let formats = formats
+    guard formats.indices.contains(selection.index) else {
+      error = "Unsupported format"
+      return
+    }
+    let option = formats[selection.index]
+    let body = selection.conformed(to: option).body(for: option)
+    error = nil
+    formatPending = true
+    Task {
+      do {
+        try await api.send("PUT", Endpoint.format, json: encoded(body))
+      } catch { report(error, from: api) }
       guard current(api) else { return }
-      writing.remove(path)
-      revision[path, default: 0] += 1
-      if needsRefresh(path) { scheduleRefresh() }
-      await refresh(
-        ["/video/iso", "/video/gain"].contains(path) ? ["/video/iso", "/video/gain"] : [path], api)
+      revision[Endpoint.format, default: 0] += 1
+      await refresh([Endpoint.format], api)
+      guard current(api) else { return }
+      formatPending = false
+      scheduleRefresh()
     }
   }
 
   public func record(_ enabled: Bool) {
-    guard connected, !recordingPending, !formatPending || !enabled, let api else { return }
+    guard canRecord(enabled), let api else { return }
     recordingPending = true
     error = nil
     Task {
       do {
-        let target = enabled ? "/transports/0/record" : "/transports/0/stop"
-        do { _ = try await api.request(target, method: "POST") } catch let e as HTTPFailure
-          where [404, 405, 501].contains(e.code)
-        {
-          _ = try await api.request(
-            "/transports/0/record", method: "PUT",
-            bytes: JSONSerialization.data(withJSONObject: ["recording": enabled]))
+        do {
+          try await api.send("POST", enabled ? Endpoint.record : Endpoint.stop)
+        } catch let failure as HTTPFailure where [404, 405, 501].contains(failure.code) {
+          // Older firmware only has the deprecated PUT.
+          try await api.send("PUT", Endpoint.record, json: encoded(["recording": enabled]))
         }
-      } catch {
-        if current(api) { self.error = error.localizedDescription }
-      }
-      await refresh(["/transports/0/record"], api)
+      } catch { report(error, from: api) }
+      await refresh([Endpoint.record], api)
       if current(api) { recordingPending = false }
     }
   }
 
-  public func action(_ path: String) { command(path, method: "PUT") }
-  public func save(_ name: String) { command("/presets", method: "PUT", name: name) }
-  public func delete(_ name: String) { command("/presets", method: "DELETE", name: name) }
-  public func upload(_ name: String, _ bytes: Data) {
-    command("/presets", method: "POST", name: name, bytes: bytes)
+  public func recall(_ preset: String) { put(Endpoint.activePreset, ["preset": preset]) }
+
+  /// Triggers an endpoint that takes no value, such as auto focus.
+  public func action(_ path: String) { command { try await $0.send("PUT", path) } }
+
+  public func save(_ name: String) {
+    command { try await $0.send("PUT", SceneFile.path(name)) }
   }
 
-  private func command(_ path: String, method: String, name: String? = nil, bytes: Data? = nil) {
-    guard connected, let api else { return }
-    error = nil
-    Task {
-      do {
-        let file = try name.map(Control.file)
-        let route = bytes == nil ? path + (file.map { "/" + $0 } ?? "") : path
-        _ = try await api.request(
-          route, method: method, bytes: bytes, filename: bytes == nil ? nil : file)
-        if current(api) { scheduleRefresh() }
-      } catch {
-        if current(api) { self.error = error.localizedDescription }
-      }
+  public func delete(_ name: String) {
+    command { try await $0.send("DELETE", SceneFile.path(name)) }
+  }
+
+  public func upload(_ name: String, _ bytes: Data) {
+    command {
+      try await $0.upload(bytes, named: SceneFile.validated(name), to: Endpoint.presets)
     }
   }
 
   public func download(_ name: String) async throws -> Data {
     guard connected, let api else { throw URLError(.notConnectedToInternet) }
-    return try await api.request("/presets/" + Control.file(name))
+    return try await api.get(SceneFile.path(name))
+  }
+
+  private func command(_ operation: @escaping @Sendable (CameraAPI) async throws -> Void) {
+    guard connected, let api else { return }
+    error = nil
+    Task {
+      do {
+        try await operation(api)
+        if current(api) { scheduleRefresh() }
+      } catch { report(error, from: api) }
+    }
+  }
+
+  private func encoded(_ body: JSON) throws -> Data {
+    try JSONSerialization.data(withJSONObject: body)
   }
 }

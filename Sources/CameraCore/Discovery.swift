@@ -6,6 +6,8 @@ final class Discovery: NSObject, @preconcurrency NetServiceBrowserDelegate,
 {
   private let browser = NetServiceBrowser()
   private var services: [NetService] = []
+  /// Called with a service name, its address, and the camera's ID. The address
+  /// is nil when the service disappears.
   var update: ((String, String?, String?) -> Void)?
 
   // A key without a value becomes NSNull in Foundation's [String: Data]
@@ -26,6 +28,11 @@ final class Discovery: NSObject, @preconcurrency NetServiceBrowserDelegate,
   func start() {
     browser.delegate = self
     browser.searchForServices(ofType: "_http._tcp.", inDomain: "local.")
+  }
+
+  func stop() {
+    browser.stop()
+    services = []
   }
 
   func netServiceBrowser(

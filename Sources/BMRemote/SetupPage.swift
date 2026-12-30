@@ -1,5 +1,6 @@
 import AppKit
 import CameraCore
+import PanelKit
 import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
@@ -13,7 +14,7 @@ struct SetupPage: View {
   @State private var login = SMAppService.mainApp.status
   @FocusState private var naming: Bool
 
-  private var product: JSON { camera.obj("/system/product") }
+  private var product: JSON { camera.obj(Endpoint.product) }
 
   var body: some View {
     VStack(spacing: 12) {
@@ -40,15 +41,15 @@ struct SetupPage: View {
           }
         }.disabled(camera.devices.isEmpty)
       }
-      if let model = product["productName"] as? String {
+      if let model = product.text("productName") {
         HStack {
           Text(model).lineLimit(1)
           Spacer()
-          Text(product["softwareVersion"] as? String ?? "").monospacedDigit()
+          Text(product.text("softwareVersion") ?? "").monospacedDigit()
         }
       }
       Rule()
-      if camera.connected && camera.data["/presets"] != nil {
+      if camera.connected && camera.data[Endpoint.presets] != nil {
         scenes
       } else {
         Spacer()
@@ -102,13 +103,13 @@ struct SetupPage: View {
           ForEach(Array(camera.presets.enumerated()), id: \.element) { i, file in
             Button {
               selected = file
-              name = file.scene
+              name = SceneFile.title(file)
             } label: {
               HStack {
                 Text(String(format: "%02d", i + 1)).foregroundStyle(.secondary)
-                Text(file.scene).lineLimit(1)
+                Text(SceneFile.title(file)).lineLimit(1)
                 Spacer()
-                if camera.active == file { Circle().fill(.green).frame(width: 6, height: 6) }
+                if camera.activePreset == file { Circle().fill(.green).frame(width: 6, height: 6) }
               }
               .font(.system(size: 12, design: .monospaced))
               .padding(.horizontal, 9)
@@ -128,8 +129,8 @@ struct SetupPage: View {
       }
       HStack {
         Key(title: "RECALL", width: 72) {
-          if let selected { camera.put("/presets/active", ["preset": selected]) }
-        }.disabled(selected == nil || camera.active == nil)
+          if let selected { camera.recall(selected) }
+        }.disabled(selected == nil || camera.activePreset == nil)
         Spacer()
         Key(title: "IMPORT", width: 72, action: importScene)
         Spacer()
@@ -162,7 +163,7 @@ struct SetupPage: View {
 
   private func confirm(_ verb: String, _ file: String) -> Bool {
     let alert = NSAlert()
-    alert.messageText = "\(verb) “\(file.scene)”?"
+    alert.messageText = "\(verb) “\(SceneFile.title(file))”?"
     alert.addButton(withTitle: "Cancel")
     alert.addButton(withTitle: verb).hasDestructiveAction = true
     ui.modal = true
@@ -171,17 +172,14 @@ struct SetupPage: View {
   }
 
   private func mayWrite(_ file: String) -> Bool {
-    guard
-      let existing = camera.presets.first(where: { $0.caseInsensitiveCompare(file) == .orderedSame }
-      )
-    else { return true }
-    return confirm("Overwrite", existing)
+    let existing = camera.presets.first { $0.caseInsensitiveCompare(file) == .orderedSame }
+    return existing.map { confirm("Overwrite", $0) } ?? true
   }
 
   private func save() {
-    let base = name.trimmingCharacters(in: .whitespacesAndNewlines).scene
-    guard !base.isEmpty else { return }
-    let file = base + ".cset"
+    let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !title.isEmpty else { return }
+    let file = SceneFile.named(title)
     if mayWrite(file) {
       camera.save(file)
       naming = false
@@ -196,10 +194,12 @@ struct SetupPage: View {
   }
 
   private func importScene() {
-    guard let url = choose(NSOpenPanel()), mayWrite(url.lastPathComponent) else { return }
-    do { camera.upload(url.lastPathComponent, try Data(contentsOf: url)) } catch {
-      camera.error = error.localizedDescription
-    }
+    guard let url = choose(NSOpenPanel()) else { return }
+    let file = SceneFile.named(url.lastPathComponent)
+    guard mayWrite(file) else { return }
+    do {
+      camera.upload(file, try Data(contentsOf: url))
+    } catch { camera.error = error.localizedDescription }
   }
 
   private func exportScene() {
