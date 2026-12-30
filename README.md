@@ -1,0 +1,22 @@
+# BM Remote
+
+Single-camera Blackmagic REST controller for macOS 14+. Requires Swift 6.2 or later and the macOS SDK.
+
+```sh
+swift run BMRemote
+swift test
+./install.sh --build-only
+open ".build/BM Remote.app"
+```
+
+To install in `~/Applications` and launch, run `./install.sh --launch`. Quit the previous copy first. The app is locally signed. Launch at login is available in the app bundle.
+
+Click the video icon in the menu bar. In Setup, select a Bonjour camera or enter its hostname or IP. The initial address is `10.0.1.153`. Allow Local Network access when prompted. The remote keeps its connection while the panel is hidden.
+
+- Click a numbered scene key to recall that camera preset. Hover for its name. Store opens Setup.
+- Click a digital readout to select a supported value or edit it. Drag knobs vertically or scroll over them. Shift-drag for fine adjustment.
+- Color changes apply live. The wheel edits RGB, the track edits luma. Use the reset arrow beside a wheel to restore its neutral values.
+- Audio controls depend on the selected camera input. A fixed gain has no fader. The Pocket 4K REST API reports gain settings only.
+- Quit from Setup. Closing the panel or quitting the app leaves camera recording unchanged.
+- Under Shutter, Angle and Speed change the unit. Auto Exposure offers Off (manual), Once (one adjustment), and Auto (continuous).
+- Click the format readout or Format tab. Each selection takes effect immediately while idle. Changing resolution keeps the current codec and frame rate where supported and selects compatible values otherwise.
