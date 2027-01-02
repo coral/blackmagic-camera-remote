@@ -46,45 +46,60 @@ struct TransferSettings: View {
   }
 }
 
-/// What the watcher is doing, below the page keys.
+/// What the watcher is doing, above the camera header.
 struct TransferBar: View {
   let watcher: ClipWatcher
 
   private var error: String? { watcher.failure ?? watcher.scanError }
 
+  private var tint: Color {
+    if error != nil || watcher.filename != nil { return .orange }
+    switch watcher.state {
+    case .watching: return .green
+    case .recording: return .red
+    case .finalizing: return .orange
+    case .connecting, .offline, .noMedia: return .secondary
+    }
+  }
+
   var body: some View {
     let status = error ?? watcher.filename ?? watcher.state.rawValue
-    VStack(spacing: 3) {
-      HStack(spacing: 7) {
-        Image(systemName: error == nil ? "arrow.down.circle" : "exclamationmark.triangle")
-          .foregroundStyle(error == nil ? Color.green : .orange)
-        Text(status).lineLimit(1).truncationMode(.middle).help(status)
-        Spacer(minLength: 0)
-        detail
-        if watcher.count > 0 {
-          Label("\(watcher.count)", systemImage: "tray.full").help("Transfers remaining")
-        }
-        Button(action: showInFinder) { Image(systemName: "folder") }
-          .buttonStyle(.plain)
-          .help("Show in Finder")
+    HStack(spacing: 7) {
+      Image(systemName: error == nil ? "arrow.down.circle" : "exclamationmark.triangle")
+        .foregroundStyle(tint)
+      Text(status).lineLimit(1).truncationMode(.middle).help(status)
+        .layoutPriority(1)
+      Spacer(minLength: 0)
+      detail
+      if watcher.count > 0 {
+        Label("\(watcher.count)", systemImage: "tray.full").help("Transfers remaining")
+          .fixedSize()
       }
-      GeometryReader { geo in
-        Capsule().fill(.black.opacity(0.6))
-          .overlay(alignment: .leading) {
-            Capsule().fill(.orange).frame(width: geo.size.width * watcher.progress)
-          }
+      Button(action: showInFinder) {
+        Image(systemName: "folder").frame(width: 22, height: 22).contentShape(Rectangle())
       }
-      .frame(height: 2)
+      .buttonStyle(.plain)
+      .help("Show in Finder")
+      .accessibilityLabel("Show in Finder")
+    }
+    .frame(height: 28)
+    .overlay(alignment: .bottom) {
+      if watcher.filename != nil {
+        ProgressView(value: min(1, max(0, watcher.progress)))
+          .progressViewStyle(.linear).controlSize(.mini).tint(.orange)
+          .accessibilityLabel("Transfer progress")
+      }
     }
     .font(.system(size: 10, weight: .semibold))
   }
 
   @ViewBuilder private var detail: some View {
     if error != nil {
-      Button("RETRY") { watcher.retry() }.buttonStyle(.plain).foregroundStyle(.orange)
+      Button("RETRY") { watcher.retry() }.buttonStyle(.plain).foregroundStyle(.orange).fixedSize()
     } else if watcher.filename != nil {
       Text(watcher.progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
-    } else if let last = watcher.lastFile {
+        .fixedSize()
+    } else if watcher.state == .watching, let last = watcher.lastFile {
       Text(last.lastPathComponent).foregroundStyle(.secondary)
         .lineLimit(1).truncationMode(.middle)
     }

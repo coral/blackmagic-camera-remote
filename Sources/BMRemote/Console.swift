@@ -25,11 +25,15 @@ struct Console: View {
     let page = pages.contains(ui.page) ? ui.page : .camera
     let size = RemotePanel.size(withTransfers: watcher.enabled)
     VStack(spacing: 0) {
+      if watcher.enabled {
+        TransferBar(watcher: watcher).frame(width: 328, height: 28)
+        Rule()
+      }
       header.frame(width: 328, height: 24)
       Rule()
       content(page)
         .frame(width: 336, height: 494)
-        .overlay(alignment: .bottom) { errorMessage }
+
       Rule()
       transport.frame(width: 328, height: 62)
       Rule()
@@ -44,10 +48,6 @@ struct Console: View {
         }
       }
       .frame(width: 332, height: 40)
-      if watcher.enabled {
-        Rule()
-        TransferBar(watcher: watcher).frame(width: 328, height: 28)
-      }
     }
     .font(.system(size: 11, weight: .semibold))
     .foregroundStyle(.white)
@@ -77,7 +77,8 @@ struct Console: View {
           .frame(width: 26, height: 22)
       }
       .buttonStyle(.plain)
-      .help("Pin")
+      .help(ui.pinned ? "Unpin panel" : "Pin panel")
+      .accessibilityLabel(ui.pinned ? "Unpin panel" : "Pin panel")
     }
   }
 
@@ -123,7 +124,11 @@ struct Console: View {
 
   private var transport: some View {
     HStack(spacing: 14) {
-      if ui.visible { Timecode(camera: camera) }
+      if camera.error != nil {
+        errorMessage
+      } else if ui.visible {
+        Timecode(camera: camera)
+      }
       Spacer(minLength: 0)
       if let recording = camera.recording {
         Button {

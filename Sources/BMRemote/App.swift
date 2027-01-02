@@ -63,7 +63,7 @@ final class Presentation {
 }
 
 final class RemotePanel: NSPanel {
-  /// The transfer bar adds a row at the bottom.
+  /// The transfer bar adds a row at the top.
   static func size(withTransfers: Bool) -> CGSize {
     CGSize(width: 360, height: withTransfers ? 670 : 640)
   }
@@ -97,7 +97,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     panel.delegate = self
     panel.contentView = NSHostingView(rootView: Console(camera: camera, watcher: watcher, ui: ui))
     item.button?.target = self
-    item.button?.action = #selector(toggle)
+    item.button?.action = #selector(statusClick(_:))
+    item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
     camera.start()
     watcher.start(camera)
     follow({ self.watcher.enabled }, apply: resizePanel)
@@ -136,6 +137,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
       systemSymbolName: recording ? "record.circle.fill" : "video.fill",
       accessibilityDescription: recording ? "Recording" : "BM Remote")
     item.button?.contentTintColor = recording ? .systemRed : nil
+    item.button?.toolTip = recording ? "BM Remote · Recording" : "BM Remote"
+  }
+
+  @objc private func statusClick(_ sender: NSStatusBarButton) {
+    guard let event = NSApp.currentEvent,
+      event.type == .rightMouseUp || event.modifierFlags.contains(.control)
+    else {
+      toggle()
+      return
+    }
+
+    // Pop up a transient menu so left clicks still go straight to the panel.
+    let menu = NSMenu()
+    menu.addItem(
+      withTitle: panel.isVisible ? "Hide Panel" : "Show Panel",
+      action: #selector(toggle), keyEquivalent: ""
+    ).target = self
+    menu.addItem(.separator())
+    menu.addItem(
+      withTitle: "Quit BM Remote", action: #selector(NSApplication.terminate), keyEquivalent: "q"
+    ).target = NSApp
+    ui.present {
+      _ = menu.popUp(
+        positioning: nil, at: NSPoint(x: 0, y: sender.isFlipped ? sender.bounds.maxY : 0),
+        in: sender)
+    }
   }
 
   @objc private func toggle() {

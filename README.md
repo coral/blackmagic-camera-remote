@@ -17,7 +17,7 @@ Click the video icon in the menu bar. In Setup, select a Bonjour camera or enter
 - Click a digital readout to select a supported value or edit it. Return or clicking elsewhere applies an edit, Escape cancels it. Drag knobs vertically or scroll over them. Shift-drag for fine adjustment.
 - Color changes apply live. The wheel edits RGB, the track edits luma. Use the reset arrow beside a wheel to restore its neutral values.
 - Audio controls depend on the selected camera input. A fixed gain has no fader. The Pocket 4K REST API reports gain settings only.
-- Quit from Setup. Closing the panel or quitting the app leaves camera recording unchanged.
+- Right-click or Control-click the menu bar icon and choose Quit BM Remote, or quit from Setup. Closing the panel or quitting the app leaves camera recording unchanged.
 - Under Shutter, Angle and Speed change the unit. Auto Exposure offers Off (manual), Once (one adjustment), and Auto (continuous).
 - Click the format readout or Format tab. Each selection takes effect immediately while idle. Changing resolution keeps the current codec and frame rate where supported and selects compatible values otherwise.
 
@@ -37,7 +37,7 @@ The camera serves its own API reference at `/control/documentation.html`.
 
 ## Auto Transfer
 
-In Setup, choose a folder, enable Auto Transfer while idle, then wait for WATCHING below the page keys. The first scan of each mounted card skips its existing files. Leave BM Remote running. The panel can stay closed.
+In Setup, choose a folder, enable Auto Transfer while idle, then wait for WATCHING above the camera name. The first scan of each mounted card skips its existing files. Leave BM Remote running. The panel can stay closed.
 
 The watcher checks the camera’s Web Media Manager after recording stops and periodically while idle. It queues new top-level BRAW, MOV, MP4, MXF and AVI files once two listings agree on size and modification time. Each job keeps its original folder. The tray count includes the active transfer. The folder button reveals the last copy in Finder.
 
